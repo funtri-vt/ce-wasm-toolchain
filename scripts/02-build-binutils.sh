@@ -22,6 +22,7 @@ if [[ ! -f Makefile ]]; then
     --disable-shared \
     --enable-static \
     --with-system-zlib=no \
+    ac_cv_func_psignal=yes \
     MAKEINFO=true \
     CFLAGS="$EM_COMMON_CFLAGS" \
     CXXFLAGS="$EM_COMMON_CFLAGS" \
@@ -31,9 +32,16 @@ fi
 echo "==> Compiling gas (assembler) and ld (linker)..."
 emmake make all-gas all-ld -j"$JOBS" MAKEINFO=true LDFLAGS="$EM_COMMON_LDFLAGS"
 
-cp "$BINUTILS_BUILD/gas/as-new.js"   "$WASM_DIST/z80-none-elf-as.js"
-cp "$BINUTILS_BUILD/gas/as-new.wasm" "$WASM_DIST/z80-none-elf-as.wasm"
-cp "$BINUTILS_BUILD/ld/ld-new.js"    "$WASM_DIST/z80-none-elf-ld.js"
-cp "$BINUTILS_BUILD/ld/ld-new.wasm"  "$WASM_DIST/z80-none-elf-ld.wasm"
+# emcc -o as-new outputs JS to gas/as-new (without .js) and WASM to gas/as-new.wasm
+for pair in "gas/as-new:z80-none-elf-as" "ld/ld-new:z80-none-elf-ld"; do
+  src="${pair%%:*}"
+  dst="${pair##*:}"
+  if [[ -f "$BINUTILS_BUILD/${src}.js" ]]; then
+    cp "$BINUTILS_BUILD/${src}.js" "$WASM_DIST/${dst}.js"
+  else
+    cp "$BINUTILS_BUILD/${src}"    "$WASM_DIST/${dst}.js"
+  fi
+  cp "$BINUTILS_BUILD/${src}.wasm" "$WASM_DIST/${dst}.wasm"
+done
 
 echo "Binutils WASM artifacts written to $WASM_DIST"
