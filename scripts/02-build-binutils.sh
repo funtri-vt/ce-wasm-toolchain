@@ -24,7 +24,7 @@ if [[ ! -f Makefile ]]; then
     --with-system-zlib=no \
     ac_cv_func_psignal=yes \
     MAKEINFO=true \
-    CFLAGS="$EM_COMMON_CFLAGS" \
+    CFLAGS="$EM_COMMON_CFLAGS -DHAVE_PSIGNAL=1" \
     CXXFLAGS="$EM_COMMON_CFLAGS" \
     LDFLAGS="$EM_COMMON_LDFLAGS"
 fi

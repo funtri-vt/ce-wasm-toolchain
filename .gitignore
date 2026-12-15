@@ -4,3 +4,4 @@ emsdk/
 dist/
 build/
 logs.txt
+errors.txt
