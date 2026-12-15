@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_emscripten
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOLCHAIN_BUILD="$BUILD_DIR/toolchain-wasm"
 WRAPPER_DIR="$BUILD_DIR/wrappers"
 mkdir -p "$WASM_DIST" "$WRAPPER_DIR"
@@ -12,6 +13,10 @@ rm -rf "$TOOLCHAIN_BUILD"
 mkdir -p "$TOOLCHAIN_BUILD/src"
 cp "$UPSTREAM_DIR/toolchain/src/common.mk" "$TOOLCHAIN_BUILD/src/common.mk"
 cp -R "$UPSTREAM_DIR/toolchain/tools"        "$TOOLCHAIN_BUILD/tools"
+
+# Force single-threaded execution in WASM (thread.c runs synchronously when max_count == 1)
+sed -i '/void thread_pool_init(unsigned int max_count)/{n;s/{/{\n    max_count = 1;/}' \
+  "$TOOLCHAIN_BUILD/tools/convimg/src/thread.c"
 
 # 2. Compiler & strip wrappers (strip host x86 flags injected by tool Makefiles)
 cat > "$WRAPPER_DIR/emcc-wrap.sh" <<EOF
@@ -94,5 +99,9 @@ for tool in cedev-obj convbin convimg convfont; do
   fi
   cp "${BASE_PATH}.wasm" "$WASM_DIST/${tool}.wasm"
 done
+
+if [[ -d "$REPO_ROOT/public/wasm" ]]; then
+  cp "$WASM_DIST"/{cedev-obj,convbin,convimg,convfont}.* "$REPO_ROOT/public/wasm/"
+fi
 
 echo "CE tools WASM artifacts written to $WASM_DIST"
