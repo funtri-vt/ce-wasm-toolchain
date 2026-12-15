@@ -3,27 +3,55 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_emscripten
 
-TOOLS_SRC="$UPSTREAM_DIR/toolchain/tools"
-TOOLS_BUILD="$BUILD_DIR/tools-wasm"
-mkdir -p "$TOOLS_BUILD" "$WASM_DIST"
+TOOLCHAIN_BUILD="$BUILD_DIR/toolchain-wasm"
+WRAPPER_DIR="$BUILD_DIR/wrappers"
+mkdir -p "$WASM_DIST" "$WRAPPER_DIR"
 
-# Copy tools source to build/ so we don't dirty upstream/toolchain with .o/.wasm artifacts
-rm -rf "$TOOLS_BUILD"
-cp -R "$TOOLS_SRC" "$TOOLS_BUILD"
+# 1. Mirror upstream layout so ../../src/common.mk resolves cleanly
+rm -rf "$TOOLCHAIN_BUILD"
+mkdir -p "$TOOLCHAIN_BUILD/src"
+cp "$UPSTREAM_DIR/toolchain/src/common.mk" "$TOOLCHAIN_BUILD/src/common.mk"
+cp -R "$UPSTREAM_DIR/toolchain/tools"        "$TOOLCHAIN_BUILD/tools"
 
+# 2. Compiler wrappers that append Emscripten flags without overriding tool CFLAGS/CXXFLAGS
+cat > "$WRAPPER_DIR/emcc-wrap.sh" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "-c" ]]; then
+    exec emcc $EM_COMMON_CFLAGS "\$@"
+  fi
+done
+exec emcc $EM_COMMON_CFLAGS "\$@" $EM_COMMON_LDFLAGS
+EOF
+
+cat > "$WRAPPER_DIR/emxx-wrap.sh" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  if [[ "\$arg" == "-c" ]]; then
+    exec em++ $EM_COMMON_CFLAGS "\$@"
+  fi
+done
+exec em++ $EM_COMMON_CFLAGS "\$@" $EM_COMMON_LDFLAGS
+EOF
+chmod +x "$WRAPPER_DIR/emcc-wrap.sh" "$WRAPPER_DIR/emxx-wrap.sh"
+
+# 3. Build each tool and copy its .js + .wasm output
 for tool in cedev-obj convbin convimg convfont; do
   echo "==> Building $tool.wasm..."
-  emmake make -C "$TOOLS_BUILD/$tool" clean || true
-  emmake make -C "$TOOLS_BUILD/$tool" -j"$JOBS" \
-    CC="emcc" \
-    CXX="em++" \
-    CFLAGS="$EM_COMMON_CFLAGS" \
-    CXXFLAGS="$EM_COMMON_CFLAGS -std=c++17" \
-    LDFLAGS="$EM_COMMON_LDFLAGS"
+  TOOL_DIR="$TOOLCHAIN_BUILD/tools/$tool"
 
-  # Locate produced binary (some Makefiles output bin/<tool> or <tool> directly)
-  BIN_PATH="$(find "$TOOLS_BUILD/$tool" -maxdepth 2 -type f \( -name "$tool" -o -name "$tool.js" \) | head -n 1)"
+  emmake make -C "$TOOL_DIR" -j"$JOBS" \
+    CC="$WRAPPER_DIR/emcc-wrap.sh" \
+    CXX="$WRAPPER_DIR/emxx-wrap.sh"
+
+  # convfont outputs tools/convfont/convfont; others output tools/<tool>/bin/<tool>
+  BIN_PATH="$(find "$TOOL_DIR" -maxdepth 2 -type f \( -name "$tool" -o -name "$tool.js" \) | head -n 1)"
   BASE_PATH="${BIN_PATH%.js}"
+
+  if [[ ! -f "${BASE_PATH}.wasm" ]]; then
+    echo "Error: Could not locate ${tool}.wasm in $TOOL_DIR" >&2
+    exit 1
+  fi
 
   cp "${BASE_PATH}.js"   "$WASM_DIST/${tool}.js"
   cp "${BASE_PATH}.wasm" "$WASM_DIST/${tool}.wasm"
