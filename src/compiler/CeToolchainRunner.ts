@@ -29,12 +29,7 @@ export class CeToolchainRunner {
   private compiledWasm = new Map<ToolName, WebAssembly.Module>();
   private rootModule!: EmscriptenModule;
   private initialized = false;
-
-  // Discovered dynamically from unpacked /CEdev/lib and /CEdev/meta
-  private crtObjects: string[] = [];
-  private libDirs: string[] = [];
-  private libNames: string[] = [];
-  private linkerScript = '/CEdev/meta/linker_script';
+  private libloadLibs: string[] = [];
 
   constructor(
     private wasmBaseUrl = '/wasm',
@@ -82,33 +77,22 @@ export class CeToolchainRunner {
     const sysrootTar = await sysrootResp.arrayBuffer();
     extractTarToFS(this.rootModule.FS, sysrootTar, '/CEdev');
 
-    this.discoverSysrootArtifacts();
-    this.initialized = true;
-  }
-
-  private discoverSysrootArtifacts(): void {
-    const allLibs = this.collectFiles('/CEdev/lib', ['.o', '.a']);
-    const dirSet = new Set<string>(['/CEdev/lib']);
-    const names = new Set<string>();
-
-    for (const fullPath of allLibs) {
-      const dir = fullPath.slice(0, fullPath.lastIndexOf('/'));
-      const file = fullPath.slice(fullPath.lastIndexOf('/') + 1);
-      dirSet.add(dir);
-
-      if (file === 'crt0.o') {
-        this.crtObjects.push(fullPath);
-      } else if (file.startsWith('lib') && file.endsWith('.a')) {
-        names.add(file.slice(3, -2));
-      }
+    // Assemble /CEdev/lib/crt/crt0.S -> /CEdev/lib/crt/crt0.o once at startup
+    const crtLogs: string[] = [];
+    const crtCode = await this.runTool(
+      'z80-none-elf-as',
+      ['-march=ez80+full', '/CEdev/lib/crt/crt0.S', '-o', '/CEdev/lib/crt/crt0.o'],
+      '/CEdev',
+      crtLogs
+    );
+    if (crtCode !== 0) {
+      throw new Error(`Failed to assemble crt0.S:\n${crtLogs.join('\n')}`);
     }
 
-    this.libDirs = Array.from(dirSet);
-    this.libNames = Array.from(names);
+    // Collect all /CEdev/lib/libload/*.lib archives
+    this.libloadLibs = this.collectFiles('/CEdev/lib/libload', ['.lib']).sort();
 
-    const metaFiles = this.collectFiles('/CEdev/meta', ['']);
-    const foundLd = metaFiles.find((f) => f.includes('linker_script'));
-    if (foundLd) this.linkerScript = foundLd;
+    this.initialized = true;
   }
 
   private async runTool(
@@ -202,7 +186,7 @@ export class CeToolchainRunner {
       }
     }
 
-    // Compute combined digest of all project headers to invalidate cache on header edits
+    // Compute combined digest of project headers to invalidate cache on header edits
     let headersDigest = '';
     if (opts.hashSource) {
       const headerEntries = Object.entries(files)
@@ -219,13 +203,12 @@ export class CeToolchainRunner {
     const cxxFiles = this.collectFiles('/work/src', ['.cpp', '.cxx', '.cc']);
     const userAsmFiles = this.collectFiles('/work/src', ['.asm', '.s']);
     const objFiles: string[] = [];
-    const asmToAssemble: string[] = [...userAsmFiles];
 
     const baseCc1Args = [
       '-cc1',
       '-triple', 'ez80-none-elf',
       '-S',
-      '-O2',
+      '-Oz',
       '-ffunction-sections',
       '-fdata-sections',
       '-isystem', '/CEdev/include',
@@ -234,7 +217,6 @@ export class CeToolchainRunner {
       '-DNDEBUG',
     ];
 
-    // 2. Compile C & C++ sources (with optional SHA-256 object cache)
     const compileUnit = async (src: string, isCxx: boolean) => {
       const outObj = this.toObjPath(src, '.o');
       const flags = isCxx
@@ -279,11 +261,12 @@ export class CeToolchainRunner {
     };
 
     try {
+      // 2. Compile C & C++ sources
       for (const src of cFiles) await compileUnit(src, false);
       for (const src of cxxFiles) await compileUnit(src, true);
 
       // 3. Assemble standalone user .asm / .s files
-      for (const asm of asmToAssemble) {
+      for (const asm of userAsmFiles) {
         opts.onProgress?.('assemble', `Assembling ${asm.replace('/work/', '')}...`);
         const outObj = this.toObjPath(asm, '.o');
         logs.push(`$ z80-none-elf-as ${asm}`);
@@ -298,50 +281,62 @@ export class CeToolchainRunner {
         compiledFiles++;
       }
 
-      // 4. Generate CRT / LibLoad init object via cedev-obj
-      opts.onProgress?.('link', 'Generating LibLoad metadata & linking ELF...');
-      const cedevObjOut = '/work/obj/_cedev_init.o';
-      logs.push('$ cedev-obj');
-      const objCode = await this.runTool('cedev-obj', ['-o', cedevObjOut, ...objFiles], '/work', logs);
-      if (objCode !== 0) throw new BuildAbortError();
-
-      // 5. Link ELF via z80-none-elf-ld
-      const elfOut = `/work/bin/${config.name}.elf`;
-      const libDirFlags = this.libDirs.flatMap((d) => ['-L', d]);
-      const libFlags = this.libNames.map((n) => `-l${n}`);
-
-      logs.push(`$ z80-none-elf-ld -> ${elfOut}`);
+      // 4. Link raw ELF via z80-none-elf-ld
+      opts.onProgress?.('link', 'Linking ELF...');
+      const rawElfOut = `/work/bin/${config.name}_raw.elf`;
+      logs.push(`$ z80-none-elf-ld -> ${rawElfOut}`);
       const ldCode = await this.runTool(
         'z80-none-elf-ld',
         [
-          '-T', this.linkerScript,
+          '-T', '/CEdev/meta/linker_script.ld',
           '--gc-sections',
-          ...libDirFlags,
-          ...this.crtObjects,
-          cedevObjOut,
+          '/CEdev/lib/crt/crt0.o',
           ...objFiles,
           '--start-group',
-          ...libFlags,
+          '/CEdev/lib/crt/libcrt.a',
+          '/CEdev/lib/libc/libc.a',
+          '/CEdev/lib/libc/allocator_simple.a',
+          '/CEdev/lib/libc/libnanoprintf.a',
+          '/CEdev/lib/libcxx/libcxx.a',
+          '/CEdev/lib/softfloat/libsoftfloat.a',
+          '/CEdev/lib/ce/libce.a',
+          ...this.libloadLibs,
           '--end-group',
-          '-o', elfOut,
+          '-o', rawElfOut,
         ],
         '/work',
         logs
       );
       if (ldCode !== 0) throw new BuildAbortError();
 
-      // 6. Package into TI-84+ CE .8xp via convbin
+      // 5. Patch LibLoad metadata onto ELF via cedev-obj (v15.0 post-link step)
+      opts.onProgress?.('link', 'Generating LibLoad metadata with cedev-obj...');
+      const finalElfOut = `/work/bin/${config.name}.elf`;
+      const cedevObjArgs = [
+        '--elf', rawElfOut,
+        '--output', finalElfOut,
+        ...(this.libloadLibs.length > 0 ? ['--libs', ...this.libloadLibs] : []),
+      ];
+      logs.push(`$ cedev-obj -> ${finalElfOut}`);
+      const objCode = await this.runTool('cedev-obj', cedevObjArgs, '/work', logs);
+      if (objCode !== 0) throw new BuildAbortError();
+
+      // 6. Package into TI-84+ CE .8xp via convbin (v15.0 short flags)
       opts.onProgress?.('package', `Packaging ${config.name}.8xp...`);
       const progOut = `/work/bin/${config.name}.8xp`;
       const convbinArgs = [
-        '--iformat', 'elf',
-        '--oformat', '8xp',
-        '--input', elfOut,
-        '--output', progOut,
-        '--name', config.name,
+        '-j', 'elf',
+        '-i', finalElfOut,
+        '-o', progOut,
+        '-k', config.compressed ? '8xp-compressed' : '8xp',
+        '-n', config.name,
       ];
-      if (config.description) convbinArgs.push('--description', config.description);
-      if (config.compressed) convbinArgs.push('--compress', 'zx0');
+      if (config.compressed) {
+        convbinArgs.push('-e', 'zx0');
+      }
+      if (config.description) {
+        convbinArgs.push('-b', config.description);
+      }
 
       logs.push(`$ convbin -> ${progOut}`);
       const binCode = await this.runTool('convbin', convbinArgs, '/work', logs);
