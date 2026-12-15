@@ -1,2 +1,5 @@
 CEdev-toolchain/
 CEdev-Linux.tar.gz
+emsdk/
+dist/
+build/
