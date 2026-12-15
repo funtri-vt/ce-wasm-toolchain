@@ -1,0 +1,9 @@
+[submodule "upstream/toolchain"]
+	path = upstream/toolchain
+	url = https://github.com/CE-Programming/toolchain.git
+[submodule "upstream/llvm-project"]
+	path = upstream/llvm-project
+	url = https://github.com/CE-Programming/llvm-project.git
+[submodule "upstream/binutils-gdb"]
+	path = upstream/binutils-gdb
+	url = https://github.com/CE-Programming/binutils-gdb.git
