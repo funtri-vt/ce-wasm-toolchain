@@ -486,7 +486,7 @@ function openFile(path: string, lineToJump?: number): void {
     lineNumbersEl.style.display = 'none';
     imagePreviewEl.style.display = 'flex';
 
-    const blob = new Blob([data], { type: `image/${getExt(path)}` });
+    const blob = new Blob([new Uint8Array(data)], { type: `image/${getExt(path)}` });
     previewObjectUrl = URL.createObjectURL(blob);
     previewImgEl.src = previewObjectUrl;
     previewImgEl.onload = () => {
@@ -721,7 +721,7 @@ projectImportInput.addEventListener('change', async () => {
 const compiler = new CeCompilerClient();
 
 function triggerDownload(bytes: Uint8Array, filename: string): void {
-  const blob = new Blob([bytes], { type: 'application/octet-stream' });
+  const blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -798,7 +798,8 @@ async function boot() {
   openFile(activeFile);
 
   try {
-    await compiler.init('/wasm', '/sysroot.tar', {
+    const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+    await compiler.init(`${base}/wasm`, `${base}/sysroot.tar`, {
       onProgress: (_stage, detail) => {
         statusEl.textContent = detail;
       },

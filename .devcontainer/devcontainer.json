@@ -1,0 +1,16 @@
+{
+  "name": "TI-84+ CE WASM Toolchain",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:20-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/common-utils:2": {}
+  },
+  "postCreateCommand": "bash scripts/00-bootstrap.sh && npm ci",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "ms-vscode.cpptools"
+      ]
+    }
+  }
+}

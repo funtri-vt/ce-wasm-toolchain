@@ -7,23 +7,24 @@ BUILD_DIR="$ROOT_DIR/build"
 DIST_DIR="$ROOT_DIR/dist"
 WASM_DIST="$DIST_DIR/wasm"
 SYSROOT_DIST="$DIST_DIR/sysroot"
+PUBLIC_DIR="$ROOT_DIR/public"
 
 NATIVE_CEDEV="${NATIVE_CEDEV:-$ROOT_DIR/CEdev-toolchain/CEdev}"
 
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 require_emscripten() {
+  if ! command -v emcc >/dev/null 2>&1 && [[ -f "$ROOT_DIR/emsdk/emsdk_env.sh" ]]; then
+    # shellcheck disable=SC1091
+    EMSDK_QUIET=1 source "$ROOT_DIR/emsdk/emsdk_env.sh"
+  fi
   if ! command -v emcc >/dev/null 2>&1; then
-    echo "Error: emcc not found on PATH. Activate emsdk first (source emsdk_env.sh)." >&2
+    echo "Error: emcc not found. Run 'make bootstrap' first." >&2
     exit 1
   fi
   echo "Using $(emcc --version | head -n 1)"
 }
 
-# Shared flags for every WASM executable:
-# - MODULARIZE + EXPORT_ES6: clean ES module imports in your web IDE
-# - PROXYFS: share one canonical /work and /CEdev VFS across all modules
-# - INVOKE_RUN=0 + EXIT_RUNTIME=0: call mod.callMain([...]) repeatedly without reloading WASM
 export EM_COMMON_CFLAGS="-O3 -DNDEBUG -msimd128"
 export EM_COMMON_LDFLAGS="\
   -O3 \

@@ -10,6 +10,8 @@ export interface BuildOptions {
   onLog?: (text: string) => void;
 }
 
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
 export class CeCompilerClient {
   private worker: Worker;
   private nextId = 1;
@@ -68,8 +70,11 @@ export class CeCompilerClient {
   }
 
   private send<T>(
-    req: Omit<WorkerRequest, 'id'>,
-    opts?: BuildOptions
+    req: DistributiveOmit<WorkerRequest, 'id'>,
+    opts?: {
+      onProgress?: (stage: BuildStage, detail: string) => void;
+      onLog?: (text: string) => void;
+    }
   ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
