@@ -13,25 +13,55 @@ mkdir -p "$TOOLCHAIN_BUILD/src"
 cp "$UPSTREAM_DIR/toolchain/src/common.mk" "$TOOLCHAIN_BUILD/src/common.mk"
 cp -R "$UPSTREAM_DIR/toolchain/tools"        "$TOOLCHAIN_BUILD/tools"
 
-# 2. Compiler & strip wrappers
+# 2. Compiler & strip wrappers (strip host x86 flags injected by tool Makefiles)
 cat > "$WRAPPER_DIR/emcc-wrap.sh" <<EOF
 #!/usr/bin/env bash
+args=()
+is_compile=0
 for arg in "\$@"; do
-  if [[ "\$arg" == "-c" ]]; then
-    exec emcc $EM_COMMON_CFLAGS "\$@"
-  fi
+  case "\$arg" in
+    -c)
+      is_compile=1
+      args+=("\$arg")
+      ;;
+    -mfpmath=*|-msse|-msse*|-mssse3|-mavx|-mavx*|-march=*|-mtune=*)
+      ;;
+    *)
+      args+=("\$arg")
+      ;;
+  esac
 done
-exec emcc $EM_COMMON_CFLAGS "\$@" $EM_COMMON_LDFLAGS
+
+if [[ "\$is_compile" -eq 1 ]]; then
+  exec emcc $EM_COMMON_CFLAGS "\${args[@]}"
+else
+  exec emcc $EM_COMMON_CFLAGS "\${args[@]}" $EM_COMMON_LDFLAGS
+fi
 EOF
 
 cat > "$WRAPPER_DIR/emxx-wrap.sh" <<EOF
 #!/usr/bin/env bash
+args=()
+is_compile=0
 for arg in "\$@"; do
-  if [[ "\$arg" == "-c" ]]; then
-    exec em++ $EM_COMMON_CFLAGS "\$@"
-  fi
+  case "\$arg" in
+    -c)
+      is_compile=1
+      args+=("\$arg")
+      ;;
+    -mfpmath=*|-msse|-msse*|-mssse3|-mavx|-mavx*|-march=*|-mtune=*)
+      ;;
+    *)
+      args+=("\$arg")
+      ;;
+  esac
 done
-exec em++ $EM_COMMON_CFLAGS "\$@" $EM_COMMON_LDFLAGS
+
+if [[ "\$is_compile" -eq 1 ]]; then
+  exec em++ $EM_COMMON_CFLAGS "\${args[@]}"
+else
+  exec em++ $EM_COMMON_CFLAGS "\${args[@]}" $EM_COMMON_LDFLAGS
+fi
 EOF
 
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WRAPPER_DIR/strip"
