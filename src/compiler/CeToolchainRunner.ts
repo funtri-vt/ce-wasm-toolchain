@@ -238,7 +238,6 @@ export class CeToolchainRunner {
       '-emit-llvm-bc',
       '-fforce-mangle-main-argc-argv',
       ...llvmCodegenFlags,
-      '-isystem', '/CEdev/include',
       '-I', '/work/src',
       '-I', '/work/gfx',
       '-I', '/work',
@@ -253,14 +252,20 @@ export class CeToolchainRunner {
         ? [
             ...baseCc1Args,
             '-isystem', '/CEdev/include/c++',
+            '-isystem', '/CEdev/include',
             '-std=c++17',
-            '-fno-exceptions',
+            '-fexceptions',
             '-fno-rtti',
             '-fno-aligned-allocation',
             '-fno-use-cxa-atexit',
             ...config.cxxflags,
           ]
-        : [...baseCc1Args, '-std=c11', ...config.cflags];
+        : [
+            ...baseCc1Args,
+            '-isystem', '/CEdev/include',
+            '-std=c11',
+            ...config.cflags,
+          ];
 
       if (opts.objectCache && opts.hashSource) {
         const srcBytes = fs.readFile(src);
