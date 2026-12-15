@@ -24,7 +24,7 @@ for arg in "\$@"; do
       is_compile=1
       args+=("\$arg")
       ;;
-    -mfpmath=*|-march=*|-mtune=*)
+    -mfpmath=*|-msse|-msse*|-mssse3|-mavx|-mavx*|-march=*|-mtune=*|-DUSE_SSE|-DUSE_SSE=*)
       ;;
     *)
       args+=("\$arg")
@@ -33,9 +33,9 @@ for arg in "\$@"; do
 done
 
 if [[ "\$is_compile" -eq 1 ]]; then
-  exec emcc $EM_COMMON_CFLAGS "\${args[@]}"
+  exec emcc -DUSE_SSE=0 $EM_COMMON_CFLAGS "\${args[@]}"
 else
-  exec emcc $EM_COMMON_CFLAGS "\${args[@]}" $EM_COMMON_LDFLAGS
+  exec emcc -DUSE_SSE=0 $EM_COMMON_CFLAGS "\${args[@]}" $EM_COMMON_LDFLAGS
 fi
 EOF
 
@@ -49,7 +49,7 @@ for arg in "\$@"; do
       is_compile=1
       args+=("\$arg")
       ;;
-    -mfpmath=*|-march=*|-mtune=*)
+    -mfpmath=*|-msse|-msse*|-mssse3|-mavx|-mavx*|-march=*|-mtune=*|-DUSE_SSE|-DUSE_SSE=*)
       ;;
     *)
       args+=("\$arg")
@@ -58,9 +58,9 @@ for arg in "\$@"; do
 done
 
 if [[ "\$is_compile" -eq 1 ]]; then
-  exec em++ $EM_COMMON_CFLAGS "\${args[@]}"
+  exec em++ -DUSE_SSE=0 $EM_COMMON_CFLAGS "\${args[@]}"
 else
-  exec em++ $EM_COMMON_CFLAGS "\${args[@]}" $EM_COMMON_LDFLAGS
+  exec em++ -DUSE_SSE=0 $EM_COMMON_CFLAGS "\${args[@]}" $EM_COMMON_LDFLAGS
 fi
 EOF
 
