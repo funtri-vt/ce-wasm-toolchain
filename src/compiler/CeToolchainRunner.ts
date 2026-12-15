@@ -173,37 +173,52 @@ export class CeToolchainRunner {
           : undefined;
     const config = parseProjectMakefile(makefileText);
 
-    // 1. Asset conversion via convimg
-    if (files['convimg.yaml']) {
-      opts.onProgress?.('assets', 'Converting graphics with convimg...');
-      logs.push('$ convimg');
-      const code = await this.runTool('convimg', [], '/work', logs);
-      if (code !== 0) {
-        return {
-          success: false,
-          logs: logs.join('\n'),
-          durationMs: performance.now() - start,
-          cachedFiles,
-          compiledFiles,
-        };
+    // 1. Asset conversion via convimg (supports both gfx/convimg.yaml and root convimg.yaml)
+    const convimgLocations: Array<{ yaml: string; cwd: string }> = [
+      { yaml: 'gfx/convimg.yaml', cwd: '/work/gfx' },
+      { yaml: 'convimg.yaml', cwd: '/work' },
+    ];
+    for (const loc of convimgLocations) {
+      if (files[loc.yaml]) {
+        opts.onProgress?.('assets', `Converting graphics (${loc.yaml})...`);
+        logs.push(`$ (cd ${loc.cwd} && convimg)`);
+        const code = await this.runTool('convimg', [], loc.cwd, logs);
+        if (code !== 0) {
+          return {
+            success: false,
+            logs: logs.join('\n'),
+            durationMs: performance.now() - start,
+            cachedFiles,
+            compiledFiles,
+          };
+        }
       }
     }
 
+    // Compute combined digest of all user & convimg-generated headers in /work
     let headersDigest = '';
     if (opts.hashSource) {
-      const headerEntries = Object.entries(files)
-        .filter(([p]) => /\.(h|hpp|hxx|inc)$/i.test(p))
-        .sort(([a], [b]) => a.localeCompare(b));
+      const headerPaths = this.collectFiles('/work', ['.h', '.hpp', '.hxx', '.inc']).sort();
       const parts: string[] = [];
-      for (const [p, content] of headerEntries) {
-        parts.push(await opts.hashSource(content, [p]));
+      for (const hPath of headerPaths) {
+        parts.push(await opts.hashSource(fs.readFile(hPath), [hPath]));
       }
       headersDigest = parts.join(':');
     }
 
-    const cFiles = this.collectFiles('/work/src', ['.c']);
-    const cxxFiles = this.collectFiles('/work/src', ['.cpp', '.cxx', '.cc']);
-    const userAsmFiles = this.collectFiles('/work/src', ['.asm', '.s', '.S']);
+    // Discover sources AFTER convimg runs so generated gfx/*.c files are compiled
+    const cFiles = [
+      ...this.collectFiles('/work/src', ['.c']),
+      ...this.collectFiles('/work/gfx', ['.c']),
+    ];
+    const cxxFiles = [
+      ...this.collectFiles('/work/src', ['.cpp', '.cxx', '.cc']),
+      ...this.collectFiles('/work/gfx', ['.cpp', '.cxx', '.cc']),
+    ];
+    const userAsmFiles = [
+      ...this.collectFiles('/work/src', ['.asm', '.s', '.S']),
+      ...this.collectFiles('/work/gfx', ['.asm', '.s', '.S']),
+    ];
     const bcFiles: string[] = [];
     const objFiles: string[] = [];
 
@@ -328,6 +343,8 @@ export class CeToolchainRunner {
               '-x', 'assembler-with-cpp',
               '-isystem', '/CEdev/include',
               '-I', '/work/src',
+              '-I', '/work/gfx',
+              '-I', '/work',
               '-D__TICE__=1',
               asm,
               '-o', asmInput,
@@ -341,7 +358,15 @@ export class CeToolchainRunner {
         logs.push(`$ z80-none-elf-as ${asmInput}`);
         const code = await this.runTool(
           'z80-none-elf-as',
-          ['-march=ez80+full', '-I', '/CEdev/include', '-I', '/work/src', asmInput, '-o', outObj],
+          [
+            '-march=ez80+full',
+            '-I', '/CEdev/include',
+            '-I', '/work/src',
+            '-I', '/work/gfx',
+            '-I', '/work',
+            asmInput,
+            '-o', outObj,
+          ],
           '/work',
           logs
         );
@@ -419,7 +444,7 @@ export class CeToolchainRunner {
         logs
       );
       if (stripCode !== 0) throw new BuildAbortError();
-      
+
       // 7. Generate /work/obj/crt.h via cedev-obj
       opts.onProgress?.('link', 'Generating crt.h with cedev-obj...');
       const crtHeaderOut = '/work/obj/crt.h';
@@ -571,7 +596,7 @@ export class CeToolchainRunner {
   }
 
   private toObjPath(srcPath: string, newExt: string): string {
-    const base = srcPath.replace(/^\/work\/(src|obj)\//, '').replace(/\.[^.]+$/, '');
+    const base = srcPath.replace(/^\/work\//, '').replace(/\.[^.]+$/, '');
     return `/work/obj/${base.replace(/\//g, '__')}${newExt}`;
   }
 
