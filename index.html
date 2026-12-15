@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TI-84+ CE WASM Web IDE</title>
+    <style>
+      :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+      body { margin: 0; padding: 1.25rem; background: #0f1117; color: #e6edf3; }
+      header { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
+      button {
+        padding: 0.5rem 1rem; border-radius: 6px; border: 1px solid #30363d;
+        background: #238636; color: #fff; font-weight: 600; cursor: pointer;
+      }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      button.secondary { background: #1f6feb; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; height: 75vh; }
+      .pane { display: flex; flex-direction: column; border: 1px solid #30363d; border-radius: 8px; overflow: hidden; }
+      .pane-title { padding: 0.5rem 0.75rem; background: #161b22; font-size: 0.85rem; border-bottom: 1px solid #30363d; }
+      textarea, pre {
+        flex: 1; margin: 0; padding: 0.75rem; background: #0d1117; color: #e6edf3;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.875rem;
+        border: none; resize: none; overflow: auto;
+      }
+      #status { margin-left: auto; font-size: 0.875rem; color: #8b949e; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>TI-84+ CE WASM Toolchain</strong>
+      <button id="buildBtn" disabled>Build .8xp</button>
+      <button id="downloadBtn" class="secondary" disabled>Download .8xp</button>
+      <span id="status">Initializing WASM toolchain...</span>
+    </header>
+    <div class="grid">
+      <div class="pane">
+        <div class="pane-title">src/main.c</div>
+        <textarea id="editor" spellcheck="false"></textarea>
+      </div>
+      <div class="pane">
+        <div class="pane-title">Build Output</div>
+        <pre id="logs"></pre>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
