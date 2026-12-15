@@ -13,7 +13,7 @@ mkdir -p "$TOOLCHAIN_BUILD/src"
 cp "$UPSTREAM_DIR/toolchain/src/common.mk" "$TOOLCHAIN_BUILD/src/common.mk"
 cp -R "$UPSTREAM_DIR/toolchain/tools"        "$TOOLCHAIN_BUILD/tools"
 
-# 2. Compiler wrappers that append Emscripten flags without overriding tool CFLAGS/CXXFLAGS
+# 2. Compiler & strip wrappers
 cat > "$WRAPPER_DIR/emcc-wrap.sh" <<EOF
 #!/usr/bin/env bash
 for arg in "\$@"; do
@@ -33,7 +33,10 @@ for arg in "\$@"; do
 done
 exec em++ $EM_COMMON_CFLAGS "\$@" $EM_COMMON_LDFLAGS
 EOF
-chmod +x "$WRAPPER_DIR/emcc-wrap.sh" "$WRAPPER_DIR/emxx-wrap.sh"
+
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WRAPPER_DIR/strip"
+chmod +x "$WRAPPER_DIR/emcc-wrap.sh" "$WRAPPER_DIR/emxx-wrap.sh" "$WRAPPER_DIR/strip"
+export PATH="$WRAPPER_DIR:$PATH"
 
 # 3. Build each tool and copy its .js + .wasm output
 for tool in cedev-obj convbin convimg convfont; do
@@ -42,9 +45,10 @@ for tool in cedev-obj convbin convimg convfont; do
 
   emmake make -C "$TOOL_DIR" -j"$JOBS" \
     CC="$WRAPPER_DIR/emcc-wrap.sh" \
-    CXX="$WRAPPER_DIR/emxx-wrap.sh"
+    CXX="$WRAPPER_DIR/emxx-wrap.sh" \
+    STRIP=true
 
-  # convfont outputs tools/convfont/convfont; others output tools/<tool>/bin/<tool>
+  # emcc -o bin/<tool> writes JS to bin/<tool> and WASM to bin/<tool>.wasm
   BIN_PATH="$(find "$TOOL_DIR" -maxdepth 2 -type f \( -name "$tool" -o -name "$tool.js" \) | head -n 1)"
   BASE_PATH="${BIN_PATH%.js}"
 
@@ -53,7 +57,11 @@ for tool in cedev-obj convbin convimg convfont; do
     exit 1
   fi
 
-  cp "${BASE_PATH}.js"   "$WASM_DIST/${tool}.js"
+  if [[ -f "${BASE_PATH}.js" ]]; then
+    cp "${BASE_PATH}.js" "$WASM_DIST/${tool}.js"
+  else
+    cp "${BASE_PATH}"    "$WASM_DIST/${tool}.js"
+  fi
   cp "${BASE_PATH}.wasm" "$WASM_DIST/${tool}.wasm"
 done
 
