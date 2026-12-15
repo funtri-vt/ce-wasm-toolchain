@@ -24,7 +24,7 @@ require_emscripten() {
 # - MODULARIZE + EXPORT_ES6: clean ES module imports in your web IDE
 # - PROXYFS: share one canonical /work and /CEdev VFS across all modules
 # - INVOKE_RUN=0 + EXIT_RUNTIME=0: call mod.callMain([...]) repeatedly without reloading WASM
-export EM_COMMON_CFLAGS="-O3 -DNDEBUG"
+export EM_COMMON_CFLAGS="-O3 -DNDEBUG -msimd128"
 export EM_COMMON_LDFLAGS="\
   -O3 \
   -sMODULARIZE=1 \
