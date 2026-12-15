@@ -24,7 +24,7 @@ for arg in "\$@"; do
       is_compile=1
       args+=("\$arg")
       ;;
-    -mfpmath=*|-msse|-msse*|-mssse3|-mavx|-mavx*|-march=*|-mtune=*)
+    -mfpmath=*|-march=*|-mtune=*)
       ;;
     *)
       args+=("\$arg")
@@ -49,7 +49,7 @@ for arg in "\$@"; do
       is_compile=1
       args+=("\$arg")
       ;;
-    -mfpmath=*|-msse|-msse*|-mssse3|-mavx|-mavx*|-march=*|-mtune=*)
+    -mfpmath=*|-march=*|-mtune=*)
       ;;
     *)
       args+=("\$arg")
