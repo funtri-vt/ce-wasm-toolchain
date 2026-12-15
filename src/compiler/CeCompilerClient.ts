@@ -1,0 +1,92 @@
+import type {
+  BuildResult,
+  BuildStage,
+  WorkerRequest,
+  WorkerResponse,
+} from './protocol';
+
+export interface BuildOptions {
+  onProgress?: (stage: BuildStage, detail: string) => void;
+}
+
+export class CeCompilerClient {
+  private worker: Worker;
+  private nextId = 1;
+  private pending = new Map<
+    number,
+    {
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+      onProgress?: (stage: BuildStage, detail: string) => void;
+    }
+  >();
+
+  constructor() {
+    this.worker = new Worker(
+      new URL('./compiler.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    this.worker.onmessage = (e: MessageEvent<WorkerResponse>) => this.handleMessage(e.data);
+    this.worker.onerror = (err) => {
+      for (const entry of this.pending.values()) {
+        entry.reject(err);
+      }
+      this.pending.clear();
+    };
+  }
+
+  private handleMessage(msg: WorkerResponse): void {
+    const entry = this.pending.get(msg.id);
+    if (!entry) return;
+
+    if (msg.type === 'progress') {
+      entry.onProgress?.(msg.stage, msg.detail);
+      return;
+    }
+
+    this.pending.delete(msg.id);
+
+    if (msg.type === 'error') {
+      entry.reject(new Error(msg.message));
+    } else if (msg.type === 'buildComplete') {
+      entry.resolve(msg.result);
+    } else {
+      entry.resolve(undefined);
+    }
+  }
+
+  private send<T>(
+    req: Omit<WorkerRequest, 'id'>,
+    onProgress?: (stage: BuildStage, detail: string) => void
+  ): Promise<T> {
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        onProgress,
+      });
+      this.worker.postMessage({ ...req, id } as WorkerRequest);
+    });
+  }
+
+  init(wasmBaseUrl = '/wasm', sysrootUrl = '/sysroot.tar', opts?: BuildOptions): Promise<void> {
+    return this.send<void>({ type: 'init', wasmBaseUrl, sysrootUrl }, opts?.onProgress);
+  }
+
+  build(
+    files: Record<string, Uint8Array | string>,
+    opts?: BuildOptions
+  ): Promise<BuildResult> {
+    return this.send<BuildResult>({ type: 'build', files }, opts?.onProgress);
+  }
+
+  clearCache(): Promise<void> {
+    return this.send<void>({ type: 'clearCache' });
+  }
+
+  dispose(): void {
+    this.worker.terminate();
+    this.pending.clear();
+  }
+}
