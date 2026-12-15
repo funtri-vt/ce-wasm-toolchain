@@ -35,12 +35,15 @@ async function boot() {
       onProgress: (_stage, detail) => {
         statusEl.textContent = detail;
       },
+      onLog: (text) => {
+        logsEl.textContent += `${text}\n`;
+      },
     });
     statusEl.textContent = 'Ready';
     buildBtn.disabled = false;
   } catch (err) {
     statusEl.textContent = 'Init failed';
-    logsEl.textContent = String(err);
+    logsEl.textContent += `${err instanceof Error ? err.message : String(err)}\n`;
   }
 }
 

@@ -23,6 +23,7 @@ export type WorkerRequest =
 
 export type WorkerResponse =
   | { id: number; type: 'progress'; stage: BuildStage; detail: string }
+  | { id: number; type: 'log'; level: 'info' | 'error'; text: string }
   | { id: number; type: 'initComplete' }
   | { id: number; type: 'buildComplete'; result: BuildResult }
   | { id: number; type: 'cacheCleared' }

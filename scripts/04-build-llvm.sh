@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_emscripten
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLVM_SRC="$UPSTREAM_DIR/llvm-project/llvm"
 LLVM_NATIVE_BUILD="$BUILD_DIR/llvm-native"
 LLVM_WASM_BUILD="$BUILD_DIR/llvm-wasm"
@@ -22,8 +23,8 @@ cmake -G Ninja -S "$LLVM_SRC" -B "$LLVM_NATIVE_BUILD" \
 
 ninja -C "$LLVM_NATIVE_BUILD" -j"$JOBS" llvm-tblgen clang-tblgen
 
-# Pass 2: Cross-compile clang to WebAssembly
-echo "==> [2/2] Cross-compiling ez80-clang.wasm..."
+# Pass 2: Cross-compile clang and llvm-link (ez80-link) to WebAssembly
+echo "==> [2/2] Cross-compiling ez80-clang.wasm and ez80-link.wasm..."
 emcmake cmake -G Ninja -S "$LLVM_SRC" -B "$LLVM_WASM_BUILD" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CROSSCOMPILING=ON \
@@ -48,9 +49,15 @@ emcmake cmake -G Ninja -S "$LLVM_SRC" -B "$LLVM_WASM_BUILD" \
   -DCMAKE_CXX_FLAGS="$EM_COMMON_CFLAGS" \
   -DCMAKE_EXE_LINKER_FLAGS="$EM_COMMON_LDFLAGS"
 
-ninja -C "$LLVM_WASM_BUILD" -j"$JOBS" clang
+ninja -C "$LLVM_WASM_BUILD" -j"$JOBS" clang llvm-link
 
-cp "$LLVM_WASM_BUILD/bin/clang.js"   "$WASM_DIST/ez80-clang.js"
-cp "$LLVM_WASM_BUILD/bin/clang.wasm" "$WASM_DIST/ez80-clang.wasm"
+cp "$LLVM_WASM_BUILD/bin/clang.js"       "$WASM_DIST/ez80-clang.js"
+cp "$LLVM_WASM_BUILD/bin/clang.wasm"     "$WASM_DIST/ez80-clang.wasm"
+cp "$LLVM_WASM_BUILD/bin/llvm-link.js"   "$WASM_DIST/ez80-link.js"
+cp "$LLVM_WASM_BUILD/bin/llvm-link.wasm" "$WASM_DIST/ez80-link.wasm"
 
-echo "ez80-clang.wasm ready at $WASM_DIST"
+if [[ -d "$REPO_ROOT/public/wasm" ]]; then
+  cp "$WASM_DIST"/ez80-* "$REPO_ROOT/public/wasm/"
+fi
+
+echo "ez80-clang.wasm and ez80-link.wasm ready at $WASM_DIST"

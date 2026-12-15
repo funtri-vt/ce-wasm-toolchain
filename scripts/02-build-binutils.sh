@@ -3,6 +3,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_emscripten
 
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BINUTILS_BUILD="$BUILD_DIR/binutils-wasm"
 mkdir -p "$BINUTILS_BUILD" "$WASM_DIST"
 cd "$BINUTILS_BUILD"
@@ -29,11 +30,14 @@ if [[ ! -f Makefile ]]; then
     LDFLAGS="$EM_COMMON_LDFLAGS"
 fi
 
-echo "==> Compiling gas (assembler) and ld (linker)..."
-emmake make all-gas all-ld -j"$JOBS" MAKEINFO=true LDFLAGS="$EM_COMMON_LDFLAGS"
+echo "==> Compiling gas (assembler), ld (linker), and strip..."
+emmake make all-gas all-ld all-binutils -j"$JOBS" MAKEINFO=true LDFLAGS="$EM_COMMON_LDFLAGS"
 
-# emcc -o as-new outputs JS to gas/as-new (without .js) and WASM to gas/as-new.wasm
-for pair in "gas/as-new:z80-none-elf-as" "ld/ld-new:z80-none-elf-ld"; do
+# emcc -o <tool> outputs JS to <tool> (without .js) and WASM to <tool>.wasm
+for pair in \
+  "gas/as-new:z80-none-elf-as" \
+  "ld/ld-new:z80-none-elf-ld" \
+  "binutils/strip-new:z80-none-elf-strip"; do
   src="${pair%%:*}"
   dst="${pair##*:}"
   if [[ -f "$BINUTILS_BUILD/${src}.js" ]]; then
@@ -43,5 +47,9 @@ for pair in "gas/as-new:z80-none-elf-as" "ld/ld-new:z80-none-elf-ld"; do
   fi
   cp "$BINUTILS_BUILD/${src}.wasm" "$WASM_DIST/${dst}.wasm"
 done
+
+if [[ -d "$REPO_ROOT/public/wasm" ]]; then
+  cp "$WASM_DIST"/z80-none-elf-* "$REPO_ROOT/public/wasm/"
+fi
 
 echo "Binutils WASM artifacts written to $WASM_DIST"

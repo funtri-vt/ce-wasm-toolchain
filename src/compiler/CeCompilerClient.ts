@@ -7,6 +7,7 @@ import type {
 
 export interface BuildOptions {
   onProgress?: (stage: BuildStage, detail: string) => void;
+  onLog?: (text: string) => void;
 }
 
 export class CeCompilerClient {
@@ -18,6 +19,7 @@ export class CeCompilerClient {
       resolve: (value: unknown) => void;
       reject: (reason: unknown) => void;
       onProgress?: (stage: BuildStage, detail: string) => void;
+      onLog?: (text: string) => void;
     }
   >();
 
@@ -27,9 +29,12 @@ export class CeCompilerClient {
       { type: 'module' }
     );
     this.worker.onmessage = (e: MessageEvent<WorkerResponse>) => this.handleMessage(e.data);
-    this.worker.onerror = (err) => {
+    this.worker.onerror = (err: ErrorEvent) => {
+      const detail = err.message
+        ? `${err.message} (${err.filename}:${err.lineno})`
+        : 'Worker script failed to load or threw an uncaught error';
       for (const entry of this.pending.values()) {
-        entry.reject(err);
+        entry.reject(new Error(detail));
       }
       this.pending.clear();
     };
@@ -37,6 +42,13 @@ export class CeCompilerClient {
 
   private handleMessage(msg: WorkerResponse): void {
     const entry = this.pending.get(msg.id);
+
+    if (msg.type === 'log') {
+      const target = entry ?? Array.from(this.pending.values()).pop();
+      target?.onLog?.(msg.text);
+      return;
+    }
+
     if (!entry) return;
 
     if (msg.type === 'progress') {
@@ -57,28 +69,29 @@ export class CeCompilerClient {
 
   private send<T>(
     req: Omit<WorkerRequest, 'id'>,
-    onProgress?: (stage: BuildStage, detail: string) => void
+    opts?: BuildOptions
   ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
         resolve: resolve as (v: unknown) => void,
         reject,
-        onProgress,
+        onProgress: opts?.onProgress,
+        onLog: opts?.onLog,
       });
       this.worker.postMessage({ ...req, id } as WorkerRequest);
     });
   }
 
   init(wasmBaseUrl = '/wasm', sysrootUrl = '/sysroot.tar', opts?: BuildOptions): Promise<void> {
-    return this.send<void>({ type: 'init', wasmBaseUrl, sysrootUrl }, opts?.onProgress);
+    return this.send<void>({ type: 'init', wasmBaseUrl, sysrootUrl }, opts);
   }
 
   build(
     files: Record<string, Uint8Array | string>,
     opts?: BuildOptions
   ): Promise<BuildResult> {
-    return this.send<BuildResult>({ type: 'build', files }, opts?.onProgress);
+    return this.send<BuildResult>({ type: 'build', files }, opts);
   }
 
   clearCache(): Promise<void> {

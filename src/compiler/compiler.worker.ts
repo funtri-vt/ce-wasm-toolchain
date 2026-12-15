@@ -3,13 +3,49 @@ import { CeToolchainRunner } from './CeToolchainRunner';
 import type { BuildStage, WorkerRequest, WorkerResponse } from './protocol';
 
 let runner: CeToolchainRunner | null = null;
+let activeRequestId = 0;
 
-// In-memory object cache: maps normalized source path -> { hash, objectBytes }
 const objectCache = new Map<string, { hash: string; obj: Uint8Array }>();
 
 function post(msg: WorkerResponse, transfer: Transferable[] = []): void {
   self.postMessage(msg, transfer);
 }
+
+function formatError(err: unknown): string {
+  if (err instanceof Error) {
+    const errno = (err as { errno?: number }).errno;
+    const header =
+      errno !== undefined ? `${err.name} (errno ${errno}): ${err.message}` : `${err.name}: ${err.message}`;
+    return err.stack ? `${header}\n${err.stack}` : header;
+  }
+  if (typeof err === 'object' && err !== null) {
+    const obj = err as Record<string, unknown>;
+    const parts: string[] = [];
+    if (obj.name) parts.push(String(obj.name));
+    if (obj.message) parts.push(String(obj.message));
+    if (obj.errno !== undefined) parts.push(`(errno ${obj.errno})`);
+    if (obj.status !== undefined) parts.push(`(exit status ${obj.status})`);
+    if (parts.length > 0) return parts.join(': ');
+    try {
+      return JSON.stringify(obj, Object.getOwnPropertyNames(obj), 2);
+    } catch {
+      return Object.prototype.toString.call(err);
+    }
+  }
+  return String(err);
+}
+
+// Forward Worker console.error / console.warn to the on-page Build Output pane
+const origError = console.error.bind(console);
+console.error = (...args: unknown[]) => {
+  origError(...args);
+  post({
+    id: activeRequestId,
+    type: 'log',
+    level: 'error',
+    text: args.map((a) => (typeof a === 'string' ? a : formatError(a))).join(' '),
+  });
+};
 
 export async function hashSource(
   content: Uint8Array | string,
@@ -31,6 +67,7 @@ export async function hashSource(
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const req = event.data;
+  activeRequestId = req.id;
 
   try {
     if (req.type === 'init') {
@@ -52,7 +89,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         throw new Error('Compiler worker not initialized. Send "init" first.');
       }
 
-      // Pass objectCache and progress callback into runner.build()
       const onProgress = (stage: BuildStage, detail: string) => {
         post({ id: req.id, type: 'progress', stage, detail });
       };
@@ -63,7 +99,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         onProgress,
       });
 
-      // Collect ArrayBuffers to transfer zero-copy back to the main thread
       const transfers: Transferable[] = [];
       if (result.program8xp) {
         transfers.push(result.program8xp.buffer);
@@ -77,7 +112,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       post({ id: req.id, type: 'buildComplete', result }, transfers);
     }
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : String(err);
-    post({ id: req.id, type: 'error', message });
+    post({ id: req.id, type: 'error', message: formatError(err) });
   }
 };

@@ -50,11 +50,14 @@ export class CeToolchainRunner {
 
     await Promise.all(
       tools.map(async (tool) => {
-        const mod = await import(/* @vite-ignore */ `${this.wasmBaseUrl}/${tool}.js`);
+        const jsUrl = new URL(`${this.wasmBaseUrl}/${tool}.js`, self.location.origin).href;
+        const wasmUrl = new URL(`${this.wasmBaseUrl}/${tool}.wasm`, self.location.origin).href;
+
+        const mod = await import(/* @vite-ignore */ jsUrl);
         this.factories.set(tool, mod.default as ModuleFactory);
 
-        const resp = await fetch(`${this.wasmBaseUrl}/${tool}.wasm`);
-        if (!resp.ok) throw new Error(`Failed to fetch ${tool}.wasm (${resp.status})`);
+        const resp = await fetch(wasmUrl);
+        if (!resp.ok) throw new Error(`Failed to fetch ${wasmUrl} (${resp.status})`);
         const wasmMod = await WebAssembly.compileStreaming(resp);
         this.compiledWasm.set(tool, wasmMod);
       })
@@ -63,6 +66,9 @@ export class CeToolchainRunner {
     const convbinFactory = this.factories.get('convbin')!;
     const convbinWasm = this.compiledWasm.get('convbin')!;
     this.rootModule = await convbinFactory({
+      noInitialRun: true,
+      print: (line: string) => console.log('[root]', line),
+      printErr: (line: string) => console.error('[root]', line),
       instantiateWasm: (
         imports: WebAssembly.Imports,
         receive: (inst: WebAssembly.Instance) => void
@@ -72,25 +78,19 @@ export class CeToolchainRunner {
       },
     });
 
-    const sysrootResp = await fetch(this.sysrootUrl);
-    if (!sysrootResp.ok) throw new Error(`Failed to fetch ${this.sysrootUrl} (${sysrootResp.status})`);
+    const sysrootFullUrl = new URL(this.sysrootUrl, self.location.origin).href;
+    const sysrootResp = await fetch(sysrootFullUrl);
+    if (!sysrootResp.ok) throw new Error(`Failed to fetch ${sysrootFullUrl} (${sysrootResp.status})`);
     const sysrootTar = await sysrootResp.arrayBuffer();
+
+    this.rootModule.FS.mkdirTree('/CEdev');
+    this.rootModule.FS.mkdirTree('/work');
     extractTarToFS(this.rootModule.FS, sysrootTar, '/CEdev');
 
-    // Assemble /CEdev/lib/crt/crt0.S -> /CEdev/lib/crt/crt0.o once at startup
-    const crtLogs: string[] = [];
-    const crtCode = await this.runTool(
-      'z80-none-elf-as',
-      ['-march=ez80+full', '/CEdev/lib/crt/crt0.S', '-o', '/CEdev/lib/crt/crt0.o'],
-      '/CEdev',
-      crtLogs
-    );
-    if (crtCode !== 0) {
-      throw new Error(`Failed to assemble crt0.S:\n${crtLogs.join('\n')}`);
-    }
-
-    // Collect all /CEdev/lib/libload/*.lib archives
-    this.libloadLibs = this.collectFiles('/CEdev/lib/libload', ['.lib']).sort();
+    // Collect /CEdev/lib/libload/*.lib excluding libload.lib (matches makefile.mk line 213)
+    this.libloadLibs = this.collectFiles('/CEdev/lib/libload', ['.lib'])
+      .filter((p) => !p.endsWith('/libload.lib'))
+      .sort();
 
     this.initialized = true;
   }
@@ -201,18 +201,23 @@ export class CeToolchainRunner {
 
     const cFiles = this.collectFiles('/work/src', ['.c']);
     const cxxFiles = this.collectFiles('/work/src', ['.cpp', '.cxx', '.cc']);
-    const userAsmFiles = this.collectFiles('/work/src', ['.asm', '.s']);
+    const userAsmFiles = this.collectFiles('/work/src', ['.asm', '.s', '.S']);
     const objFiles: string[] = [];
 
+    // Matches EZCOMMONFLAGS + EZLLVMFLAGS from v15.0 makefile.mk
     const baseCc1Args = [
       '-cc1',
       '-triple', 'ez80-none-elf',
       '-S',
       '-Oz',
+      '-fforce-mangle-main-argc-argv',
+      '-mllvm', '-profile-guided-section-prefix=false',
+      '-mllvm', '-z80-gas-style',
       '-ffunction-sections',
       '-fdata-sections',
       '-isystem', '/CEdev/include',
       '-I', '/work/src',
+      '-D__TICE__=1',
       '-D_EZ80',
       '-DNDEBUG',
     ];
@@ -220,7 +225,17 @@ export class CeToolchainRunner {
     const compileUnit = async (src: string, isCxx: boolean) => {
       const outObj = this.toObjPath(src, '.o');
       const flags = isCxx
-        ? [...baseCc1Args, '-isystem', '/CEdev/include/c++', '-std=c++17', '-fno-exceptions', '-fno-rtti', ...config.cxxflags]
+        ? [
+            ...baseCc1Args,
+            '-isystem', '/CEdev/include/c++',
+            '-std=c++17',
+            '-fno-exceptions',
+            '-fno-rtti',
+            '-fno-threadsafe-statics',
+            '-fno-aligned-allocation',
+            '-fno-use-cxa-atexit',
+            ...config.cxxflags,
+          ]
         : [...baseCc1Args, '-std=c11', ...config.cflags];
 
       if (opts.objectCache && opts.hashSource) {
@@ -265,14 +280,39 @@ export class CeToolchainRunner {
       for (const src of cFiles) await compileUnit(src, false);
       for (const src of cxxFiles) await compileUnit(src, true);
 
-      // 3. Assemble standalone user .asm / .s files
+      // 3. Assemble standalone user .asm / .s / .S files
       for (const asm of userAsmFiles) {
         opts.onProgress?.('assemble', `Assembling ${asm.replace('/work/', '')}...`);
         const outObj = this.toObjPath(asm, '.o');
-        logs.push(`$ z80-none-elf-as ${asm}`);
+        let asmInput = asm;
+
+        if (asm.endsWith('.S')) {
+          asmInput = this.toObjPath(asm, '.pp.s');
+          logs.push(`$ ez80-clang -E ${asm}`);
+          const ppCode = await this.runTool(
+            'ez80-clang',
+            [
+              '-cc1',
+              '-triple', 'ez80-none-elf',
+              '-E',
+              '-P',
+              '-x', 'assembler-with-cpp',
+              '-isystem', '/CEdev/include',
+              '-I', '/work/src',
+              '-D__TICE__=1',
+              asm,
+              '-o', asmInput,
+            ],
+            '/work',
+            logs
+          );
+          if (ppCode !== 0) throw new BuildAbortError();
+        }
+
+        logs.push(`$ z80-none-elf-as ${asmInput}`);
         const code = await this.runTool(
           'z80-none-elf-as',
-          ['-march=ez80+full', '-I', '/CEdev/include', '-I', '/work/src', asm, '-o', outObj],
+          ['-march=ez80+full', '-I', '/CEdev/include', '-I', '/work/src', asmInput, '-o', outObj],
           '/work',
           logs
         );
@@ -281,47 +321,140 @@ export class CeToolchainRunner {
         compiledFiles++;
       }
 
-      // 4. Link raw ELF via z80-none-elf-ld
-      opts.onProgress?.('link', 'Linking ELF...');
-      const rawElfOut = `/work/bin/${config.name}_raw.elf`;
-      logs.push(`$ z80-none-elf-ld -> ${rawElfOut}`);
-      const ldCode = await this.runTool(
+      // 4. Relocatable intermediate link -> /work/obj/<NAME>.o (matches makefile.mk line 494)
+      opts.onProgress?.('link', 'Linking intermediate object...');
+      const targetTmpOut = `/work/obj/${config.name}.o`;
+      logs.push(`$ z80-none-elf-ld -i -> ${targetTmpOut}`);
+      const tmpLdCode = await this.runTool(
         'z80-none-elf-ld',
         [
-          '-T', '/CEdev/meta/linker_script.ld',
+          '-i',
+          '-static',
+          '--entry=__start',
+          '--build-id=none',
           '--gc-sections',
-          '/CEdev/lib/crt/crt0.o',
+          '--omagic',
+          '-z', 'noexecstack',
+          '--defsym', '__TICE__=1',
+          '--defsym', '_sprintf=0x0000BC',
           ...objFiles,
+          '--whole-archive', '/CEdev/lib/libc/libnanoprintf.a', '--no-whole-archive',
           '--start-group',
           '/CEdev/lib/crt/libcrt.a',
+          '/CEdev/lib/ce/libce.a',
+          '/CEdev/lib/softfloat/libsoftfloat.a',
           '/CEdev/lib/libc/libc.a',
           '/CEdev/lib/libc/allocator_simple.a',
-          '/CEdev/lib/libc/libnanoprintf.a',
           '/CEdev/lib/libcxx/libcxx.a',
-          '/CEdev/lib/softfloat/libsoftfloat.a',
-          '/CEdev/lib/ce/libce.a',
-          ...this.libloadLibs,
           '--end-group',
-          '-o', rawElfOut,
+          '-o', targetTmpOut,
         ],
         '/work',
         logs
       );
-      if (ldCode !== 0) throw new BuildAbortError();
+      if (tmpLdCode !== 0) throw new BuildAbortError();
 
-      // 5. Patch LibLoad metadata onto ELF via cedev-obj (v15.0 post-link step)
-      opts.onProgress?.('link', 'Generating LibLoad metadata with cedev-obj...');
-      const finalElfOut = `/work/bin/${config.name}.elf`;
-      const cedevObjArgs = [
-        '--elf', rawElfOut,
-        '--output', finalElfOut,
-        ...(this.libloadLibs.length > 0 ? ['--libs', ...this.libloadLibs] : []),
-      ];
-      logs.push(`$ cedev-obj -> ${finalElfOut}`);
-      const objCode = await this.runTool('cedev-obj', cedevObjArgs, '/work', logs);
+      // 5. Generate /work/obj/crt.h via cedev-obj (matches makefile.mk line 523)
+      opts.onProgress?.('link', 'Generating crt.h with cedev-obj...');
+      const crtHeaderOut = '/work/obj/crt.h';
+      logs.push(`$ cedev-obj -> ${crtHeaderOut}`);
+      const objCode = await this.runTool(
+        'cedev-obj',
+        [
+          '--elf', targetTmpOut,
+          '--output', crtHeaderOut,
+          ...(this.libloadLibs.length > 0 ? ['--libs', ...this.libloadLibs] : []),
+        ],
+        '/work',
+        logs
+      );
       if (objCode !== 0) throw new BuildAbortError();
 
-      // 6. Package into TI-84+ CE .8xp via convbin (v15.0 short flags)
+      // 6. Preprocess & assemble /CEdev/lib/crt/crt0.S -> /work/obj/crt0.o (lines 525-531)
+      opts.onProgress?.('link', 'Building project-specific crt0.o...');
+      const crtTmpS = '/work/obj/crt0.s';
+      const crtObjOut = '/work/obj/crt0.o';
+      const crtPpCode = await this.runTool(
+        'ez80-clang',
+        [
+          '-cc1',
+          '-triple', 'ez80-none-elf',
+          '-E',
+          '-P',
+          '-x', 'assembler-with-cpp',
+          '-I', '/work/obj',
+          '-isystem', '/CEdev/include',
+          '-D__TICE__=1',
+          '/CEdev/lib/crt/crt0.S',
+          '-o', crtTmpS,
+        ],
+        '/work',
+        logs
+      );
+      if (crtPpCode !== 0) throw new BuildAbortError();
+
+      const crtAsCode = await this.runTool(
+        'z80-none-elf-as',
+        ['-I', '/work/obj', '-march=ez80+full', crtTmpS, '-o', crtObjOut],
+        '/work',
+        logs
+      );
+      if (crtAsCode !== 0) throw new BuildAbortError();
+
+      // 7. Final ELF link -> /work/bin/<NAME>.elf (matches makefile.mk lines 386-411)
+      opts.onProgress?.('link', 'Linking final ELF...');
+      const finalElfOut = `/work/bin/${config.name}.elf`;
+      const memDefs = {
+        LOAD_ADDR: '0xD1A87F',
+        BSSHEAP_LOW: '0xD052C6',
+        BSSHEAP_HIGH: '0xD13FD8',
+        STACK_HIGH: '0xD1A87E',
+      };
+      if (makefileText) {
+        for (const key of Object.keys(memDefs) as Array<keyof typeof memDefs>) {
+          const m = makefileText.match(
+            new RegExp(`^\\s*${key}\\s*[:?]?=\\s*(0x[0-9a-fA-F]+|[0-9a-fA-F]+)`, 'm')
+          );
+          if (m) {
+            memDefs[key] = m[1].startsWith('0x') ? m[1] : `0x${m[1]}`;
+          }
+        }
+      }
+
+      logs.push(`$ z80-none-elf-ld -> ${finalElfOut}`);
+      const finalLdCode = await this.runTool(
+        'z80-none-elf-ld',
+        [
+          '-static',
+          '--entry=__start',
+          '--no-warn-rwx-segments',
+          '--gc-sections',
+          '--omagic',
+          '-z', 'noexecstack',
+          `--defsym=LOAD_ADDR=${memDefs.LOAD_ADDR}`,
+          `--defsym=BSSHEAP_LOW=${memDefs.BSSHEAP_LOW}`,
+          `--defsym=BSSHEAP_HIGH=${memDefs.BSSHEAP_HIGH}`,
+          `--defsym=STACK_HIGH=${memDefs.STACK_HIGH}`,
+          '--defsym', '__TICE__=1',
+          '-T', '/CEdev/meta/linker_script.ld',
+          targetTmpOut,
+          crtObjOut,
+          '--start-group',
+          '/CEdev/lib/libc/allocator_simple.a',
+          '/CEdev/lib/crt/libcrt.a',
+          '/CEdev/lib/ce/libce.a',
+          '/CEdev/lib/softfloat/libsoftfloat.a',
+          '/CEdev/lib/libc/libc.a',
+          '/CEdev/lib/libcxx/libcxx.a',
+          '--end-group',
+          '-o', finalElfOut,
+        ],
+        '/work',
+        logs
+      );
+      if (finalLdCode !== 0) throw new BuildAbortError();
+
+      // 8. Package into TI-84+ CE .8xp via convbin
       opts.onProgress?.('package', `Packaging ${config.name}.8xp...`);
       const progOut = `/work/bin/${config.name}.8xp`;
       const convbinArgs = [
