@@ -1,4 +1,5 @@
 import { CeCompilerClient } from './compiler/CeCompilerClient';
+import { registerSW } from 'virtual:pwa-register';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -814,5 +815,42 @@ async function boot() {
     logsEl.textContent += `${err instanceof Error ? err.message : String(err)}\n`;
   }
 }
+
+// --- PWA Service Worker & Install Prompt ---
+interface BeforeInstallPromptEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+const installBtn = document.getElementById('installBtn') as HTMLButtonElement | null;
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e as BeforeInstallPromptEvent;
+  if (installBtn) installBtn.hidden = false;
+});
+
+installBtn?.addEventListener('click', async () => {
+  if (!deferredInstallPrompt) return;
+  await deferredInstallPrompt.prompt();
+  await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  installBtn.hidden = true;
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredInstallPrompt = null;
+  if (installBtn) installBtn.hidden = true;
+});
+
+registerSW({
+  immediate: true,
+  onOfflineReady() {
+    if (statusEl.textContent === 'Ready') {
+      statusEl.textContent = 'Ready (Offline cached)';
+    }
+  },
+});
 
 boot();

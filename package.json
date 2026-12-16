@@ -5,11 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
+    "prebuild": "node scripts/gen-pwa-icons.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host"
   },
   "devDependencies": {
     "typescript": "^5.7.0",
-    "vite": "^6.0.0"
+    "vite": "^6.0.0",
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

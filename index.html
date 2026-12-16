@@ -297,6 +297,7 @@
       <div class="divider"></div>
       <button id="exportZipBtn" title="Export workspace as JSON bundle">Export</button>
       <button id="importZipBtn" title="Import workspace JSON bundle">Import</button>
+      <button id="installBtn" hidden title="Install IDE for offline use">Install App</button>
       <span id="status">Initializing WASM toolchain...</span>
     </header>
 
@@ -342,8 +343,6 @@
     <input id="fileUploadInput" type="file" multiple hidden />
     <input id="projectImportInput" type="file" accept=".json" hidden />
 
-    <script src="//cdn.jsdelivr.net/npm/eruda"></script>
-    <script>eruda.init();</script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
