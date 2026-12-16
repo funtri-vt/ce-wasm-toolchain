@@ -6,4 +6,5 @@ build/
 logs.txt
 errors.txt
 public/
-node_modules
+node_modules/
+.vscode/
