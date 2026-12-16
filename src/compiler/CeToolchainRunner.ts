@@ -133,7 +133,8 @@ export class CeToolchainRunner {
       if (typeof err === 'object' && err !== null && 'status' in err) {
         exitCode = Number((err as { status: number }).status);
       } else {
-        throw err;
+        logs.push(`[${tool} crashed] ${err instanceof Error ? err.message : String(err)}`);
+        throw new BuildAbortError();
       }
     }
 
