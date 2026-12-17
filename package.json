@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
-    "prebuild": "node scripts/gen-pwa-icons.mjs",
+    "prebuild": "node scripts/gen-pwa-icons.mjs && node scripts/gen-docs.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host"
   },

@@ -1,6 +1,7 @@
 import type {
   BuildResult,
   BuildStage,
+  FsEntry,
   WorkerRequest,
   WorkerResponse,
 } from './protocol';
@@ -64,6 +65,10 @@ export class CeCompilerClient {
       entry.reject(new Error(msg.message));
     } else if (msg.type === 'buildComplete') {
       entry.resolve(msg.result);
+    } else if (msg.type === 'dirEntries') {
+      entry.resolve(msg.entries);
+    } else if (msg.type === 'fileContent') {
+      entry.resolve(msg.content);
     } else {
       entry.resolve(undefined);
     }
@@ -101,6 +106,14 @@ export class CeCompilerClient {
 
   clearCache(): Promise<void> {
     return this.send<void>({ type: 'clearCache' });
+  }
+
+  listDir(path: string): Promise<FsEntry[]> {
+    return this.send<FsEntry[]>({ type: 'listDir', path });
+  }
+
+  readSystemFile(path: string): Promise<string> {
+    return this.send<string>({ type: 'readFile', path });
   }
 
   dispose(): void {

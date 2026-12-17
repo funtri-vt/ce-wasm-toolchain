@@ -1,5 +1,8 @@
 import { CeCompilerClient } from './compiler/CeCompilerClient';
 import { registerSW } from 'virtual:pwa-register';
+import { highlightCode } from './syntaxHighlight';
+import type { FsEntry } from './compiler/protocol';
+
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -256,6 +259,11 @@ async function getTemplateFiles(name: string): Promise<WorkspaceFiles> {
 
 // --- DOM References ---
 const fileTreeEl = document.getElementById('fileTree') as HTMLDivElement;
+const sysTreeEl = document.getElementById('sysTree') as HTMLDivElement;
+const refreshSysFsBtn = document.getElementById('refreshSysFsBtn') as HTMLButtonElement;
+const highlightLayerEl = document.getElementById('highlightLayer') as HTMLPreElement;
+const highlightCodeEl = document.getElementById('highlightCode') as HTMLElement;
+const docsBtn = document.getElementById('docsBtn') as HTMLButtonElement;
 const tabBarEl = document.getElementById('tabBar') as HTMLDivElement;
 const editorEl = document.getElementById('editor') as HTMLTextAreaElement;
 const lineNumbersEl = document.getElementById('lineNumbers') as HTMLDivElement;
@@ -289,6 +297,10 @@ let openTabs: string[] = [];
 let activeFile = 'src/main.c';
 const collapsedDirs = new Set<string>();
 const emptyDirs = new Set<string>();
+const isVfsPath = (path: string): boolean => path.startsWith('/');
+const sysExpandedDirs = new Set<string>();
+const sysDirCache = new Map<string, FsEntry[]>();
+const sysFileCache = new Map<string, string>();
 
 let latest8xp: { name: string; bytes: Uint8Array } | null = null;
 let previewObjectUrl: string | null = null;
@@ -299,7 +311,9 @@ function schedulePersist(): void {
   persistTimer = window.setTimeout(() => {
     const serialized: Record<string, Uint8Array> = {};
     for (const [k, v] of files.entries()) serialized[k] = v;
-    saveWorkspaceToDB({ files: serialized, openTabs, activeFile });
+    const savedTabs = openTabs.filter((p) => !isVfsPath(p));
+    const savedActive = isVfsPath(activeFile) ? (savedTabs[0] ?? 'src/main.c') : activeFile;
+    saveWorkspaceToDB({ files: serialized, openTabs: savedTabs, activeFile: savedActive });
   }, 300);
 }
 
@@ -310,13 +324,17 @@ function updateLineNumbers(): void {
   lineNumbersEl.textContent = html;
 }
 
+function updateSyntaxHighlight(): void {
+  highlightCodeEl.innerHTML = highlightCode(activeFile, editorEl.value);
+}
+
 function updateCursorMeta(): void {
   const pos = editorEl.selectionStart;
   const before = editorEl.value.slice(0, pos);
   const lines = before.split('\n');
   const ln = lines.length;
   const col = lines[lines.length - 1].length + 1;
-  const bytes = files.get(activeFile)?.byteLength ?? 0;
+  const bytes = isVfsPath(activeFile) ? encoder.encode(editorEl.value).byteLength : (files.get(activeFile)?.byteLength ?? 0)
   cursorMeta.textContent = `Ln ${ln}, Col ${col}  |  ${bytes} B`;
 }
 
@@ -443,11 +461,63 @@ function renderFileTree(): void {
   renderNode(root, 0);
 }
 
+async function toggleSysDir(dirPath: string): Promise<void> {
+  if (sysExpandedDirs.has(dirPath)) {
+    sysExpandedDirs.delete(dirPath);
+    renderSysTree();
+    return;
+  }
+  if (!sysDirCache.has(dirPath)) {
+    sysDirCache.set(dirPath, await compiler.listDir(dirPath));
+  }
+  sysExpandedDirs.add(dirPath);
+  renderSysTree();
+}
+
+function renderSysTree(): void {
+  sysTreeEl.innerHTML = '';
+  const roots: FsEntry[] = [
+    { name: 'CEdev', path: '/CEdev', isDir: true },
+    { name: 'work', path: '/work', isDir: true },
+  ];
+
+  const renderEntries = (entries: FsEntry[], depth: number) => {
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.className = 'tree-row' + (!entry.isDir && entry.path === activeFile ? ' active' : '');
+      row.style.paddingLeft = `${0.55 + depth * 0.85}rem`;
+
+      const icon = document.createElement('span');
+      icon.textContent = entry.isDir
+        ? (sysExpandedDirs.has(entry.path) ? '▾' : '▸')
+        : '📄';
+
+      const label = document.createElement('span');
+      label.className = 'tree-label';
+      label.textContent = entry.name;
+      label.title = entry.path;
+
+      row.append(icon, label);
+      row.onclick = () => {
+        if (entry.isDir) void toggleSysDir(entry.path);
+        else void openFile(entry.path);
+      };
+
+      sysTreeEl.appendChild(row);
+      if (entry.isDir && sysExpandedDirs.has(entry.path)) {
+        renderEntries(sysDirCache.get(entry.path) ?? [], depth + 1);
+      }
+    }
+  };
+
+  renderEntries(roots, 0);
+}
+
 // --- Tabs & Editor Switching ---
 function renderTabs(): void {
   tabBarEl.innerHTML = '';
   for (const path of openTabs) {
-    if (!files.has(path)) continue;
+    if (!files.has(path) && !isVfsPath(path)) continue;
     const tab = document.createElement('div');
     tab.className = 'tab' + (path === activeFile ? ' active' : '');
     tab.title = path;
@@ -469,21 +539,51 @@ function renderTabs(): void {
   }
 }
 
-function openFile(path: string, lineToJump?: number): void {
-  const data = files.get(path);
-  if (!data) return;
+async function openFile(path: string, lineToJump?: number): Promise<void> {
+  const isVfs = isVfsPath(path);
+  let textContent: string | null = null;
+  let data: Uint8Array | undefined;
+
+  if (isVfs) {
+    if (/\.(?:a|lib|o|obj|bc|8xp|8xv|bin|png|wasm)$/i.test(path)) {
+      activeFile = path;
+      if (!openTabs.includes(path)) openTabs.push(path);
+      activePathLabel.textContent = `${path} (read-only)`;
+      const editorStackEl = editorEl.parentElement as HTMLDivElement;
+      editorStackEl.style.display = 'none';
+      lineNumbersEl.style.display = 'none';
+      imagePreviewEl.style.display = 'flex';
+      previewImgEl.removeAttribute('src');
+      previewMetaEl.textContent = `Compiled/binary VFS artifact (${path})`;
+      cursorMeta.textContent = 'VFS Binary';
+      renderTabs();
+      renderFileTree();
+      renderSysTree();
+      return;
+    }
+    textContent = sysFileCache.get(path) ?? null;
+    if (textContent === null) {
+      textContent = await compiler.readSystemFile(path);
+      sysFileCache.set(path, textContent);
+    }
+  } else {
+    data = files.get(path);
+    if (!data) return;
+  }
 
   activeFile = path;
   if (!openTabs.includes(path)) openTabs.push(path);
-  activePathLabel.textContent = path;
+  activePathLabel.textContent = isVfs ? `${path} (read-only)` : path;
 
   if (previewObjectUrl) {
     URL.revokeObjectURL(previewObjectUrl);
     previewObjectUrl = null;
   }
 
-  if (isImageFile(path)) {
-    editorEl.style.display = 'none';
+  const editorStackEl = editorEl.parentElement as HTMLDivElement;
+
+  if (!isVfs && data && isImageFile(path)) {
+    editorStackEl.style.display = 'none';
     lineNumbersEl.style.display = 'none';
     imagePreviewEl.style.display = 'flex';
 
@@ -494,8 +594,8 @@ function openFile(path: string, lineToJump?: number): void {
       previewMetaEl.textContent = `${path} — ${previewImgEl.naturalWidth}×${previewImgEl.naturalHeight} px (${data.byteLength} bytes)`;
     };
     cursorMeta.textContent = `Binary Asset  |  ${data.byteLength} B`;
-  } else if (isBinaryFile(path, data)) {
-    editorEl.style.display = 'none';
+  } else if (!isVfs && data && isBinaryFile(path, data)) {
+    editorStackEl.style.display = 'none';
     lineNumbersEl.style.display = 'none';
     imagePreviewEl.style.display = 'flex';
     previewImgEl.removeAttribute('src');
@@ -503,9 +603,11 @@ function openFile(path: string, lineToJump?: number): void {
     cursorMeta.textContent = `Binary  |  ${data.byteLength} B`;
   } else {
     imagePreviewEl.style.display = 'none';
-    editorEl.style.display = 'block';
+    editorStackEl.style.display = 'block';
     lineNumbersEl.style.display = 'block';
-    editorEl.value = decoder.decode(data);
+    editorEl.readOnly = isVfs;
+    editorEl.value = isVfs ? (textContent ?? '') : decoder.decode(data!);
+    updateSyntaxHighlight();
     updateLineNumbers();
     updateCursorMeta();
 
@@ -518,12 +620,15 @@ function openFile(path: string, lineToJump?: number): void {
       editorEl.focus();
       editorEl.setSelectionRange(offset, offset + (lines[lineToJump - 1]?.length ?? 0));
       editorEl.scrollTop = Math.max(0, (lineToJump - 5) * 20);
+      highlightLayerEl.scrollTop = editorEl.scrollTop;
+      lineNumbersEl.scrollTop = editorEl.scrollTop;
       updateCursorMeta();
     }
   }
 
   renderTabs();
   renderFileTree();
+  renderSysTree();
   schedulePersist();
 }
 
@@ -632,7 +737,9 @@ function renderDiagnostics(logs: string): void {
 
 // --- Editor Events ---
 editorEl.addEventListener('input', () => {
+  if (isVfsPath(activeFile)) return;
   files.set(activeFile, encoder.encode(editorEl.value));
+  updateSyntaxHighlight();
   updateLineNumbers();
   updateCursorMeta();
   schedulePersist();
@@ -640,6 +747,8 @@ editorEl.addEventListener('input', () => {
 
 editorEl.addEventListener('scroll', () => {
   lineNumbersEl.scrollTop = editorEl.scrollTop;
+  highlightLayerEl.scrollTop = editorEl.scrollTop;
+  highlightLayerEl.scrollLeft = editorEl.scrollLeft;
 });
 
 editorEl.addEventListener('click', updateCursorMeta);
@@ -718,6 +827,20 @@ projectImportInput.addEventListener('change', async () => {
   projectImportInput.value = '';
 });
 
+docsBtn.addEventListener('click', () => {
+  const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+  window.open(`${base}/docs/index.html`, '_blank', 'noopener');
+});
+
+refreshSysFsBtn.addEventListener('click', async () => {
+  sysDirCache.clear();
+  sysFileCache.clear();
+  for (const dir of Array.from(sysExpandedDirs)) {
+    sysDirCache.set(dir, await compiler.listDir(dir));
+  }
+  renderSysTree();
+});
+
 // --- Build & Download ---
 const compiler = new CeCompilerClient();
 
@@ -748,6 +871,19 @@ buildBtn.addEventListener('click', async () => {
         statusEl.textContent = detail;
       },
     });
+    
+    for (const k of Array.from(sysDirCache.keys())) {
+      if (k === '/work' || k.startsWith('/work/')) sysDirCache.delete(k);
+    }
+    for (const k of Array.from(sysFileCache.keys())) {
+      if (k.startsWith('/work/')) sysFileCache.delete(k);
+    }
+    for (const dir of Array.from(sysExpandedDirs)) {
+      if (dir === '/work' || dir.startsWith('/work/')) {
+        sysDirCache.set(dir, await compiler.listDir(dir));
+      }
+    }
+    renderSysTree();
 
     logsEl.textContent = res.logs || '(no output)';
     renderDiagnostics(res.logs || '');
@@ -784,6 +920,8 @@ downloadBtn.addEventListener('click', () => {
   if (latest8xp) triggerDownload(latest8xp.bytes, latest8xp.name);
 });
 
+let isOfflineReady = false;
+
 // --- Boot ---
 async function boot() {
   const saved = await loadWorkspaceFromDB();
@@ -808,8 +946,9 @@ async function boot() {
         logsEl.textContent += `${text}\n`;
       },
     });
-    statusEl.textContent = 'Ready';
+    statusEl.textContent = isOfflineReady ? 'Ready (Offline cached)' : 'Ready';
     buildBtn.disabled = false;
+    sysExpandedDirs.add('/CEdev'); sysDirCache.set('/CEdev', await compiler.listDir('/CEdev')); renderSysTree();
   } catch (err) {
     statusEl.textContent = 'Init failed';
     logsEl.textContent += `${err instanceof Error ? err.message : String(err)}\n`;
@@ -847,6 +986,7 @@ window.addEventListener('appinstalled', () => {
 registerSW({
   immediate: true,
   onOfflineReady() {
+    isOfflineReady = true;
     if (statusEl.textContent === 'Ready') {
       statusEl.textContent = 'Ready (Offline cached)';
     }

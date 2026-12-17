@@ -84,6 +84,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       return;
     }
 
+    if (req.type === 'listDir') {
+      if (!runner) throw new Error('Compiler worker not initialized.');
+      const entries = await runner.listDirectory(req.path);
+      post({ id: req.id, type: 'dirEntries', entries });
+      return;
+    }
+
+    if (req.type === 'readFile') {
+      if (!runner) throw new Error('Compiler worker not initialized.');
+      const content = await runner.readSystemFile(req.path);
+      post({ id: req.id, type: 'fileContent', content });
+      return;
+    }
+
     if (req.type === 'build') {
       if (!runner) {
         throw new Error('Compiler worker not initialized. Send "init" first.');

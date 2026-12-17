@@ -1,6 +1,6 @@
 import { EmscriptenFS, extractTarToFS } from './untar';
 import { parseProjectMakefile } from './parseProjectMakefile';
-import type { BuildResult, BuildStage } from './protocol';
+import type { BuildResult, BuildStage, FsEntry } from './protocol';
 
 export type ToolName =
   | 'ez80-clang'
@@ -599,6 +599,37 @@ export class CeToolchainRunner {
       }
       throw err;
     }
+  }
+
+  async listDirectory(dirPath: string): Promise<FsEntry[]> {
+    await this.init();
+    const fs = this.rootModule.FS;
+    const cleanDir = dirPath.replace(/\/+$/, '') || '/';
+    let entries: string[] = [];
+    try {
+      entries = fs.readdir(cleanDir);
+    } catch {
+      return [];
+    }
+
+    const result: FsEntry[] = [];
+    for (const name of entries) {
+      if (name === '.' || name === '..') continue;
+      const full = `${cleanDir === '/' ? '' : cleanDir}/${name}`;
+      try {
+        const stat = fs.stat(full);
+        result.push({ name, path: full, isDir: fs.isDir(stat.mode) });
+      } catch {
+        // Skip unreadable entries
+      }
+    }
+    return result.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
+  }
+
+  async readSystemFile(filePath: string): Promise<string> {
+    await this.init();
+    const bytes = this.rootModule.FS.readFile(filePath);
+    return new TextDecoder().decode(bytes);
   }
 
   private toObjPath(srcPath: string, newExt: string): string {
