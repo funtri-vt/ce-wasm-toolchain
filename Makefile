@@ -27,6 +27,7 @@ sync-public:
 	cp dist/sysroot.tar public/sysroot.tar
 
 web: sync-public
+	npm i
 	npm run build
 
 clean-sysroot:
