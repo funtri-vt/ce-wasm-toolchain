@@ -385,16 +385,38 @@ export class CeToolchainRunner {
 
       // 5. Generate program header / description / icon object via convimg
       let iconObj: string | null = null;
-      if (config.description) {
+      const stripOuterQuotes = (val: string): string => {
+        const t = val.trim();
+        if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+          return t.slice(1, -1).replace(/\\(["'])/g, '$1');
+        }
+        return t;
+      };
+
+      const iconMatch = makefileText?.match(/^\s*ICON\s*[:?]?=\s*([^#\r\n]+)/m);
+      const rawIcon = iconMatch ? stripOuterQuotes(iconMatch[1]) : '';
+      let iconPath: string | null = null;
+      if (rawIcon) {
+        const candidate = `/work/${rawIcon.replace(/^(?:\.\/|\/)+/, '')}`;
+        try {
+          fs.stat(candidate);
+          iconPath = candidate;
+        } catch {
+          logs.push(`[warn] ICON file not found: ${candidate}`);
+        }
+      }
+
+      const cleanDescription = config.description ? stripOuterQuotes(config.description) : '';
+
+      if (iconPath || cleanDescription) {
         const iconS = '/work/obj/icon.s';
         iconObj = '/work/obj/icon.obj';
-        logs.push('$ convimg --icon-output');
-        const iconCode = await this.runTool(
-          'convimg',
-          ['--icon-output', iconS, '--icon-format', 'gas', '--icon-description', config.description],
-          '/work',
-          logs
-        );
+        const iconArgs = ['--icon-output', iconS, '--icon-format', 'gas'];
+        if (iconPath) iconArgs.push('--icon', iconPath);
+        if (cleanDescription) iconArgs.push('--icon-description', cleanDescription);
+
+        logs.push(`$ convimg ${iconArgs.join(' ')}`);
+        const iconCode = await this.runTool('convimg', iconArgs, '/work', logs);
         if (iconCode !== 0) throw new BuildAbortError();
 
         const iconAsCode = await this.runTool(
