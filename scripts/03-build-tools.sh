@@ -17,6 +17,10 @@ cp -R "$UPSTREAM_DIR/toolchain/tools"        "$TOOLCHAIN_BUILD/tools"
 # Force single-threaded execution in WASM (thread.c runs synchronously when max_count == 1)
 sed -i '/void thread_pool_init(unsigned int max_count)/{n;s/{/{\n    max_count = 1;/}' \
   "$TOOLCHAIN_BUILD/tools/convimg/src/thread.c"
+grep -q 'max_count = 1;' "$TOOLCHAIN_BUILD/tools/convimg/src/thread.c" || {
+  echo "Error: convimg thread_pool_init patch did not match!" >&2
+  exit 1
+}
 
 # 2. Compiler & strip wrappers (strip host x86 flags injected by tool Makefiles)
 cat > "$WRAPPER_DIR/emcc-wrap.sh" <<EOF

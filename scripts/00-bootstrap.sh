@@ -41,10 +41,10 @@ if [[ ! -d "$ROOT_DIR/emsdk/upstream/emscripten" ]]; then
   "$ROOT_DIR/emsdk/emsdk" activate latest
 fi
 
-# 4. Download prebuilt v15.0 CEdev sysroot (include, lib, meta)
+# 4. Download prebuilt v16.0 CEdev sysroot (include, lib, meta)
 if [[ ! -d "$ROOT_DIR/CEdev-toolchain/CEdev/lib" ]]; then
-  echo "==> Downloading CEdev v15.0 sysroot..."
-  curl -fsSL "https://github.com/CE-Programming/toolchain/releases/download/v15.0/CEdev-Linux.tar.gz" \
+  echo "==> Downloading CEdev v16.0 sysroot..."
+  curl -fsSL "https://github.com/CE-Programming/toolchain/releases/download/v16.0/CEdev-Linux.tar.gz" \
     -o "$ROOT_DIR/CEdev-Linux.tar.gz"
   mkdir -p "$ROOT_DIR/CEdev-toolchain"
   tar -xzf "$ROOT_DIR/CEdev-Linux.tar.gz" -C "$ROOT_DIR/CEdev-toolchain"

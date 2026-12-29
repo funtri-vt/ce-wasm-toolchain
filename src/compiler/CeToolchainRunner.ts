@@ -176,6 +176,7 @@ export class CeToolchainRunner {
 
     // 1. Asset conversion via convimg (supports both gfx/convimg.yaml and root convimg.yaml)
     const convimgLocations: Array<{ yaml: string; cwd: string }> = [
+      { yaml: 'src/gfx/convimg.yaml', cwd: '/work/src/gfx' },
       { yaml: 'gfx/convimg.yaml', cwd: '/work/gfx' },
       { yaml: 'convimg.yaml', cwd: '/work' },
     ];
@@ -183,7 +184,7 @@ export class CeToolchainRunner {
       if (files[loc.yaml]) {
         opts.onProgress?.('assets', `Converting graphics (${loc.yaml})...`);
         logs.push(`$ (cd ${loc.cwd} && convimg)`);
-        const code = await this.runTool('convimg', [], loc.cwd, logs);
+        const code = await this.runTool('convimg', ['-t', '1'], loc.cwd, logs);
         if (code !== 0) {
           return {
             success: false,
@@ -226,6 +227,7 @@ export class CeToolchainRunner {
     const llvmCodegenFlags = [
       '-fno-autolink',
       '-fno-threadsafe-statics',
+      '-fno-aligned-allocation',
       '-mllvm', '-profile-guided-section-prefix=false',
       '-mllvm', '-z80-gas-style',
       '-ffunction-sections',
@@ -247,6 +249,9 @@ export class CeToolchainRunner {
       '-DNDEBUG=1',
     ];
 
+    const cc1Filter = (f: string) =>
+      f !== '-fno-exceptions' && f !== '-nostdinc' && f !== '-fno-addrsig' && f !== '-fno-math-errno';
+
     const compileToBitcode = async (src: string, isCxx: boolean) => {
       const outBc = this.toObjPath(src, '.bc');
       const flags = isCxx
@@ -254,18 +259,15 @@ export class CeToolchainRunner {
             ...baseCc1Args,
             '-isystem', '/CEdev/include/c++',
             '-isystem', '/CEdev/include',
-            '-std=c++17',
-            '-fexceptions',
-            '-fno-rtti',
-            '-fno-aligned-allocation',
+            '-std=gnu++23',
             '-fno-use-cxa-atexit',
-            ...config.cxxflags,
+            ...config.cxxflags.filter(cc1Filter),
           ]
         : [
             ...baseCc1Args,
             '-isystem', '/CEdev/include',
             '-std=c11',
-            ...config.cflags,
+            ...config.cflags.filter(cc1Filter),
           ];
 
       if (opts.objectCache && opts.hashSource) {
@@ -408,8 +410,31 @@ export class CeToolchainRunner {
       opts.onProgress?.('link', 'Linking and stripping intermediate object...');
       const rawTmpOut = `/work/obj/${config.name}.raw.o`;
       const targetTmpOut = `/work/obj/${config.name}.o`;
-      const usesFullLibc = /\bHAS_PRINTF\s*[:?]?=\s*YES\b/i.test(makefileText ?? '');
-      const libcArchive = usesFullLibc ? '/CEdev/lib/libc/libc.a' : '/CEdev/lib/libc/libc_os.a';
+
+      const getMakeBool = (name: string, fallback: boolean): boolean => {
+        const m = makefileText?.match(new RegExp(`^\\s*${name}\\s*[:?]?=\\s*(YES|NO)`, 'im'));
+        return m ? m[1].toUpperCase() === 'YES' : fallback;
+      };
+      const allocMatch = makefileText?.match(/^\s*ALLOCATOR\s*[:?]?=\s*(STANDARD|SIMPLE|CUSTOM)/im);
+      const allocator = (allocMatch?.[1] ?? 'STANDARD').toUpperCase();
+
+      const hasPrintf = getMakeBool('HAS_PRINTF', true);
+      const hasLibc = getMakeBool('HAS_LIBC', true);
+      const hasLibcxx = getMakeBool('HAS_LIBCXX', true);
+      const preferOsCrt = getMakeBool('PREFER_OS_CRT', false);
+      const preferOsLibc = getMakeBool('PREFER_OS_LIBC', true);
+
+      const libCrt = preferOsCrt ? '/CEdev/lib/crt/libcrt_os.a' : '/CEdev/lib/crt/libcrt.a';
+      const libC = hasLibc
+        ? (preferOsLibc ? '/CEdev/lib/libc/libc_os.a' : '/CEdev/lib/libc/libc.a')
+        : null;
+      const libCxx = hasLibcxx ? '/CEdev/lib/libcxx/libcxx.a' : null;
+      const libAllocator =
+        allocator === 'STANDARD'
+          ? '/CEdev/lib/libc/allocator_standard.a'
+          : allocator === 'SIMPLE'
+            ? '/CEdev/lib/libc/allocator_simple.a'
+            : null;
 
       logs.push(`$ z80-none-elf-ld -i -> ${rawTmpOut}`);
       const tmpLdCode = await this.runTool(
@@ -418,22 +443,27 @@ export class CeToolchainRunner {
           '-i',
           '-static',
           '--entry=__start',
+          '--no-warn-execstack',
           '--build-id=none',
           '--gc-sections',
           '--omagic',
-          '-z', 'noexecstack',
           '--defsym', '__TICE__=1',
-          '--defsym', '_sprintf=0x0000BC',
+          ...(allocator === 'CUSTOM'
+            ? ['--undefined', '_malloc', '--undefined', '_free', '--undefined', '_realloc']
+            : []),
+          ...(!hasPrintf ? ['--defsym', '_sprintf=0x0000BC'] : []),
           '--defsym', 'NDEBUG=1',
           ...objFiles,
           ...(iconObj ? [iconObj] : []),
-          '--whole-archive', '/CEdev/lib/libc/libnanoprintf.a', '--no-whole-archive',
+          ...(hasPrintf
+            ? ['--whole-archive', '/CEdev/lib/libc/libnanoprintf.a', '--no-whole-archive']
+            : []),
           '--start-group',
-          '/CEdev/lib/crt/libcrt.a',
+          libCrt,
           '/CEdev/lib/ce/libce.a',
           '/CEdev/lib/softfloat/libsoftfloat.a',
-          libcArchive,
-          '/CEdev/lib/libcxx/libcxx.a',
+          ...(libC ? [libC] : []),
+          ...(libCxx ? [libCxx] : []),
           '--end-group',
           '-o', rawTmpOut,
         ],
@@ -455,12 +485,18 @@ export class CeToolchainRunner {
       opts.onProgress?.('link', 'Generating crt.h with cedev-obj...');
       const crtHeaderOut = '/work/obj/crt.h';
       logs.push(`$ cedev-obj -> ${crtHeaderOut}`);
+      const optLibsMatch = makefileText?.match(/^\s*LIBLOAD_OPTIONAL\s*[:?]?=\s*(.+)$/m);
+      const optionalLibs = optLibsMatch
+        ? optLibsMatch[1].trim().split(/\s+/).filter(Boolean)
+        : [];
+
       const objCode = await this.runTool(
         'cedev-obj',
         [
           '--elf', targetTmpOut,
           '--output', crtHeaderOut,
           ...(this.libloadLibs.length > 0 ? ['--libs', ...this.libloadLibs] : []),
+          ...(optionalLibs.length > 0 ? ['--optional-libs', ...optionalLibs] : []),
         ],
         '/work',
         logs
@@ -524,10 +560,10 @@ export class CeToolchainRunner {
         [
           '-static',
           '--entry=__start',
+          '--no-warn-execstack',
           '--no-warn-rwx-segments',
           '--gc-sections',
           '--omagic',
-          '-z', 'noexecstack',
           `--defsym=LOAD_ADDR=${memDefs.LOAD_ADDR}`,
           `--defsym=BSSHEAP_LOW=${memDefs.BSSHEAP_LOW}`,
           `--defsym=BSSHEAP_HIGH=${memDefs.BSSHEAP_HIGH}`,
@@ -537,12 +573,12 @@ export class CeToolchainRunner {
           targetTmpOut,
           crtObjOut,
           '--start-group',
-          '/CEdev/lib/libc/allocator_standard.a',
-          '/CEdev/lib/crt/libcrt.a',
+          ...(libAllocator ? [libAllocator] : []),
+          libCrt,
           '/CEdev/lib/ce/libce.a',
           '/CEdev/lib/softfloat/libsoftfloat.a',
-          libcArchive,
-          '/CEdev/lib/libcxx/libcxx.a',
+          ...(libC ? [libC] : []),
+          ...(libCxx ? [libCxx] : []),
           '--end-group',
           '-o', finalElfOut,
         ],
@@ -554,16 +590,21 @@ export class CeToolchainRunner {
       // 10. Package into TI-84+ CE .8xp via convbin
       opts.onProgress?.('package', `Packaging ${config.name}.8xp...`);
       const progOut = `/work/bin/${config.name}.8xp`;
+      const archived = getMakeBool('ARCHIVED', true);
+      const hasUppercaseName = getMakeBool('HAS_UPPERCASE_NAME', true);
+      const compModeMatch = makefileText?.match(/^\s*COMPRESSED_MODE\s*[:?]?=\s*(\S+)/m);
+      const compressedMode = compModeMatch ? compModeMatch[1] : 'zx7';
+
       const convbinArgs = [
-        '-r',
-        '-u',
+        ...(archived ? ['-r'] : []),
+        ...(hasUppercaseName ? ['-u'] : []),
         '-n', config.name,
         '-j', 'elf',
         '-i', finalElfOut,
         '-o', progOut,
       ];
       if (config.compressed) {
-        convbinArgs.push('-e', 'zx7', '-k', '8xp-compressed');
+        convbinArgs.push('-e', compressedMode, '-k', '8xp-compressed');
       } else {
         convbinArgs.push('-k', '8xp');
       }

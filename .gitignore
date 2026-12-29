@@ -8,3 +8,8 @@ errors.txt
 public/
 node_modules/
 .vscode/
+v16-audit.txt
+v16-prep.txt
+binutils-build.log
+tools-build.log
+llvm-build.log
