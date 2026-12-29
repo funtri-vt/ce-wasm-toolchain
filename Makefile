@@ -1,7 +1,8 @@
 SHELL := /usr/bin/env bash
 
 .PHONY: all bootstrap sysroot binutils tools llvm sync-public web \
-        clean clean-sysroot clean-binutils clean-tools clean-llvm
+        clean clean-sysroot clean-binutils clean-tools clean-llvm \
+        clean-cedev clean-upstream clean-emsdk upgrade-prep upgrade-prep-full
 
 all: sysroot binutils tools llvm sync-public
 
@@ -47,5 +48,25 @@ clean-llvm:
 	       dist/wasm/ez80-clang.* dist/wasm/ez80-link.* \
 	       public/wasm/ez80-clang.* public/wasm/ez80-link.*
 
+clean-cedev:
+	rm -rf CEdev-toolchain CEdev-Linux.tar.gz
+
+clean-upstream:
+	git -C upstream/toolchain clean -fdx
+	git -C upstream/toolchain submodule foreach --recursive 'git clean -fdx'
+	git -C upstream/llvm-project clean -fdx
+	git -C upstream/binutils-gdb clean -fdx
+
+clean-emsdk:
+	rm -rf emsdk
+
 clean: clean-sysroot clean-binutils clean-tools clean-llvm
 	rm -rf build dist public
+
+# Wipes build outputs, pulled CEdev tarball/sysroot, and untracked files in upstream repos
+# Keeps emsdk/ and node_modules/ so you don't re-download them unnecessarily
+upgrade-prep: clean clean-cedev clean-upstream
+
+# Full scorched-earth reset including emsdk/ and node_modules/
+upgrade-prep-full: upgrade-prep clean-emsdk
+	rm -rf node_modules
